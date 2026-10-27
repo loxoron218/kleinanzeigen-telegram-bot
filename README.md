@@ -76,7 +76,7 @@ journalctl -u kleinanzeigen.service -f
 ## Development
 
 ```bash
-cargo test
+cargo nextest run
 cargo clippy --all-targets --all-features
 cargo fmt
 ```
