@@ -132,6 +132,19 @@ mod tests {
 
     use crate::config::Config;
 
+    fn test_config() -> Config {
+        Config {
+            bot_token: String::from("token"),
+            chat_id: String::from("chat"),
+            base_url: String::from("https://www.kleinanzeigen.de/s-zu-verschenken-tauschen"),
+            url_suffix: String::from("/04105/c272l4257r10"),
+            seen_file: String::from("seen_ads.json"),
+            max_seen: 1000,
+            first_run_limit: 25,
+            max_pages: 10,
+        }
+    }
+
     #[test]
     fn first_page_has_no_segment() -> Result<()> {
         let config = test_config();
@@ -151,18 +164,5 @@ mod tests {
             "later page URL must include the page segment."
         );
         Ok(())
-    }
-
-    fn test_config() -> Config {
-        Config {
-            bot_token: String::from("token"),
-            chat_id: String::from("chat"),
-            base_url: String::from("https://www.kleinanzeigen.de/s-zu-verschenken-tauschen"),
-            url_suffix: String::from("/04105/c272l4257r10"),
-            seen_file: String::from("seen_ads.json"),
-            max_seen: 1000,
-            first_run_limit: 25,
-            max_pages: 10,
-        }
     }
 }
