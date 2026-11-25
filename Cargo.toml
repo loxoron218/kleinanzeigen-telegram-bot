@@ -9,7 +9,7 @@ keywords = ["telegram", "bot", "kleinanzeigen", "scraper", "watcher"]
 categories = ["command-line-utilities"]
 
 [dependencies]
-anyhow = { version = "1.0.104", default-features = false }
+anyhow = { version = "1.0.105", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "rustls"] }
 scraper = { version = "0.29.0", default-features = false }
 serde = { version = "1.0.229", default-features = false, features = ["derive"] }
