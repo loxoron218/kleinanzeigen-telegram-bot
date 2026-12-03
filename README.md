@@ -18,11 +18,11 @@ Async Rust bot that scrapes Kleinanzeigen "zu verschenken" listings and sends ne
 
 All via environment; only the two secrets are required.
 
-| Variable | Required | Default |
-|---|---|---|
-| `TELEGRAM_BOT_TOKEN` | yes | - |
-| `TELEGRAM_CHAT_ID` | yes | - |
-| `RUST_LOG` | no | `info` (set e.g. to `debug`) |
+| Variable             | Required | Default                      |
+| -------------------- | -------- | ---------------------------- |
+| `TELEGRAM_BOT_TOKEN` | yes      | -                            |
+| `TELEGRAM_CHAT_ID`   | yes      | -                            |
+| `RUST_LOG`           | no       | `info` (set e.g. to `debug`) |
 
 Tuning defaults (in `src/config.rs`): `base_url=https://www.kleinanzeigen.de/s-zu-verschenken-tauschen`, `url_suffix=/04105/c272l4257r10`, `seen_file=seen_ads.json`, `max_seen=1000`, `first_run_limit=25`, `max_pages=10`.
 
@@ -41,29 +41,29 @@ TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=... ./target/release/kleinanzeigen-teleg
 
 ```ini
 [Unit]
-Description=Kleinanzeigen Telegram Bot
+Description = Kleinanzeigen Telegram Bot
 
 [Service]
-Type=oneshot
-User=user
-WorkingDirectory=/home/user/.local/share/kleinanzeigen-telegram-bot
-Environment=TELEGRAM_BOT_TOKEN=...
-Environment=TELEGRAM_CHAT_ID=...
-ExecStart=/home/user/.local/share/kleinanzeigen-telegram-bot/target/release/kleinanzeigen-telegram-bot
+Type = oneshot
+User = user
+WorkingDirectory = /home/user/.local/share/kleinanzeigen-telegram-bot
+Environment = TELEGRAM_BOT_TOKEN=...
+Environment = TELEGRAM_CHAT_ID=...
+ExecStart = /home/user/.local/share/kleinanzeigen-telegram-bot/target/release/kleinanzeigen-telegram-bot
 ```
 
 `kleinanzeigen.timer`:
 
 ```ini
 [Unit]
-Description=Run Kleinanzeigen Telegram Bot every 5 minutes
+Description = Run Kleinanzeigen Telegram Bot every 5 minutes
 
 [Timer]
-OnBootSec=1min
-OnUnitActiveSec=5min
+OnBootSec = 1min
+OnUnitActiveSec = 5min
 
 [Install]
-WantedBy=timers.target
+WantedBy = timers.target
 ```
 
 ```bash
