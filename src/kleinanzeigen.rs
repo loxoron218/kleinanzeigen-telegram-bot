@@ -2,10 +2,14 @@
 //!
 //! Selectors track the Astro plus Tailwind relaunch using article identifiers and title links.
 
+use std::{
+    error::Error,
+    fmt::{Display, Formatter, Result as FmtResult},
+};
+
 use {
-    reqwest::Client,
-    scraper::{ElementRef, Html, Selector},
-    thiserror::Error,
+    reqwest::{Client, Error as ReqwestError},
+    scraper::{ElementRef, Html, Selector, error::SelectorErrorKind},
 };
 
 use crate::ad::Ad;
@@ -35,57 +39,65 @@ const AD_HOST: &str = "https://www.kleinanzeigen.de";
 const IMAGE_RULE_SUFFIX: &str = "?rule=$_59.AUTO";
 
 /// Error type for scraping operations.
-#[derive(Debug, Error)]
+#[derive(Debug)]
 pub enum ScrapeError {
     /// HTTP request failed.
-    #[error("HTTP request failed: {0}")]
-    Request(String),
+    Request {
+        /// Exact page URL that was requested.
+        url: String,
+        /// Underlying transport failure.
+        source: ReqwestError,
+    },
     /// Response body could not be read.
-    #[error("Response body could not be read: {0}")]
-    Body(String),
+    Body {
+        /// Exact page URL whose body failed.
+        url: String,
+        /// Underlying body read failure.
+        source: ReqwestError,
+    },
     /// CSS selector is invalid.
-    #[error("CSS selector is invalid: {0}")]
-    Selector(String),
+    Selector {
+        /// Selector pattern that failed to parse.
+        pattern: String,
+        /// Underlying selector parse failure.
+        source: SelectorErrorKind,
+    },
 }
 
-impl ScrapeError {
-    /// Request constructor avoiding variant paths at call sites.
-    ///
-    /// # Arguments
-    ///
-    /// * `message` - Underlying error message.
-    ///
-    /// # Returns
-    ///
-    /// * `Self` - Request error.
-    const fn request(message: String) -> Self {
-        Self::Request(message)
+impl Display for ScrapeError {
+    /// Formats the error for reporting.
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match self {
+            Self::Request { url, source } => {
+                write!(f, "HTTP request failed for {url}: {source}")
+            }
+            Self::Body { url, source } => {
+                write!(f, "Response body could not be read for {url}: {source}")
+            }
+            Self::Selector { pattern, source } => {
+                write!(f, "CSS selector is invalid '{pattern}': {source}")
+            }
+        }
+    }
+}
+
+impl Error for ScrapeError {
+    /// Returns the underlying request, body, or selector cause.
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Request { source, .. } | Self::Body { source, .. } => Some(source),
+            Self::Selector { source, .. } => Some(source),
+        }
     }
 
-    /// Body constructor avoiding variant paths at call sites.
-    ///
-    /// # Arguments
-    ///
-    /// * `message` - Underlying error message.
-    ///
-    /// # Returns
-    ///
-    /// * `Self` - Body error.
-    const fn body(message: String) -> Self {
-        Self::Body(message)
+    /// Deprecated description hook; kept for the denied missing-method lint.
+    fn description(&self) -> &'static str {
+        "scrape error"
     }
 
-    /// Selector constructor avoiding variant paths at call sites.
-    ///
-    /// # Arguments
-    ///
-    /// * `message` - Underlying error message.
-    ///
-    /// # Returns
-    ///
-    /// * `Self` - Selector error.
-    const fn selector(message: String) -> Self {
-        Self::Selector(message)
+    /// Deprecated cause hook; forwards to `source`.
+    fn cause(&self) -> Option<&dyn Error> {
+        self.source()
     }
 }
 
@@ -108,11 +120,14 @@ pub async fn scrape_page(client: &Client, url: &str) -> Result<Vec<Ad>, ScrapeEr
         .get(url)
         .send()
         .await
-        .map_err(|error| ScrapeError::request(error.to_string()))?;
-    let body = response
-        .text()
-        .await
-        .map_err(|error| ScrapeError::body(error.to_string()))?;
+        .map_err(|source| ScrapeError::Request {
+            url: url.to_owned(),
+            source,
+        })?;
+    let body = response.text().await.map_err(|source| ScrapeError::Body {
+        url: url.to_owned(),
+        source,
+    })?;
     parse_document(&body)
 }
 
@@ -152,7 +167,10 @@ fn parse_document(html: &str) -> Result<Vec<Ad>, ScrapeError> {
 ///
 /// * `ScrapeError` - CSS selector is invalid.
 fn parse_selector(pattern: &str) -> Result<Selector, ScrapeError> {
-    Selector::parse(pattern).map_err(|error| ScrapeError::selector(error.to_string()))
+    Selector::parse(pattern).map_err(|source| ScrapeError::Selector {
+        pattern: pattern.to_owned(),
+        source,
+    })
 }
 
 /// Converts one article element into an advertisement.
@@ -188,44 +206,36 @@ fn article_to_ad(article: ElementRef<'_>) -> Option<Ad> {
 ///
 /// * `Option<String>` - Href value when present.
 fn resolve_href(article: &ElementRef<'_>) -> Option<String> {
-    title_element(article)
+    select_with_fallback(article, TITLE_LINK_SELECTOR, TITLE_LINK_FALLBACK)
         .and_then(|element| element.value().attr("href").map(str::to_owned))
         .or_else(|| article.value().attr("data-href").map(str::to_owned))
 }
 
-/// Finds the preferred title element with fallback.
+/// Finds the preferred element with fallback.
 ///
 /// # Arguments
 ///
 /// * `article` - Article element reference from the document.
+/// * `preferred_pattern` - Primary selector pattern.
+/// * `fallback_pattern` - Fallback selector pattern.
 ///
 /// # Returns
 ///
-/// * `Option<ElementRef<'_>>` - Title anchor when present.
-fn title_element<'a>(article: &'a ElementRef<'a>) -> Option<ElementRef<'a>> {
-    let Ok(preferred) = parse_selector(TITLE_LINK_SELECTOR) else {
-        return fallback_title(article);
-    };
-    if let Some(element) = article.select(&preferred).next() {
+/// * `Option<ElementRef<'_>>` - First matching element when present.
+fn select_with_fallback<'a>(
+    article: &'a ElementRef<'a>,
+    preferred_pattern: &str,
+    fallback_pattern: &str,
+) -> Option<ElementRef<'a>> {
+    if let Ok(preferred) = parse_selector(preferred_pattern)
+        && let Some(element) = article.select(&preferred).next()
+    {
         return Some(element);
     }
-    fallback_title(article)
-}
-
-/// Finds the fallback title element.
-///
-/// # Arguments
-///
-/// * `article` - Article element reference from the document.
-///
-/// # Returns
-///
-/// * `Option<ElementRef<'_>>` - Title anchor when present.
-fn fallback_title<'a>(article: &'a ElementRef<'a>) -> Option<ElementRef<'a>> {
-    let Ok(selector) = parse_selector(TITLE_LINK_FALLBACK) else {
+    let Ok(fallback) = parse_selector(fallback_pattern) else {
         return None;
     };
-    article.select(&selector).next()
+    article.select(&fallback).next()
 }
 
 /// Resolves human readable title text.
@@ -238,7 +248,7 @@ fn fallback_title<'a>(article: &'a ElementRef<'a>) -> Option<ElementRef<'a>> {
 ///
 /// * `String` - Trimmed title text or an empty string.
 fn resolve_title(article: &ElementRef<'_>) -> String {
-    title_element(article)
+    select_with_fallback(article, TITLE_LINK_SELECTOR, TITLE_LINK_FALLBACK)
         .map(|element| element.text().collect::<String>().trim().to_owned())
         .filter(|title| !title.is_empty())
         .unwrap_or_default()
@@ -254,43 +264,8 @@ fn resolve_title(article: &ElementRef<'_>) -> String {
 ///
 /// * `Option<String>` - Upgraded image URL when present.
 fn resolve_image(article: &ElementRef<'_>) -> Option<String> {
-    let img = image_element(article)?;
+    let img = select_with_fallback(article, IMAGE_SELECTOR, IMAGE_FALLBACK)?;
     best_source(&img).map(|src| upgrade_image_url(&src))
-}
-
-/// Finds the preferred image element with fallback.
-///
-/// # Arguments
-///
-/// * `article` - Article element reference from the document.
-///
-/// # Returns
-///
-/// * `Option<ElementRef<'_>>` - Image element when present.
-fn image_element<'a>(article: &'a ElementRef<'a>) -> Option<ElementRef<'a>> {
-    let Ok(preferred) = parse_selector(IMAGE_SELECTOR) else {
-        return fallback_image(article);
-    };
-    if let Some(element) = article.select(&preferred).next() {
-        return Some(element);
-    }
-    fallback_image(article)
-}
-
-/// Finds the fallback image element.
-///
-/// # Arguments
-///
-/// * `article` - Article element reference from the document.
-///
-/// # Returns
-///
-/// * `Option<ElementRef<'_>>` - Image element when present.
-fn fallback_image<'a>(article: &'a ElementRef<'a>) -> Option<ElementRef<'a>> {
-    let Ok(selector) = parse_selector(IMAGE_FALLBACK) else {
-        return None;
-    };
-    article.select(&selector).next()
 }
 
 /// Picks the highest resolution candidate from srcset or src.
@@ -333,40 +308,57 @@ fn upgrade_image_url(src: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use {
-        anyhow::{Result, anyhow, ensure},
-        scraper::Selector,
-    };
+    use std::error::Error;
+
+    use scraper::Selector;
 
     use crate::kleinanzeigen::{parse_document, parse_selector, upgrade_image_url};
 
     #[test]
-    fn parses_article_selector() -> Result<()> {
-        let selector = parse_selector("article[data-adid]");
-        ensure!(selector.is_ok(), "article selector must parse.");
-        Ok(())
+    fn parses_article_selector() {
+        assert!(
+            parse_selector("article[data-adid]").is_ok(),
+            "article selector must parse.",
+        );
     }
 
     #[test]
-    fn upgrades_image_url() -> Result<()> {
+    fn upgrades_image_url() {
         let upgraded = upgrade_image_url("https://example.com/img.jpg?rule=old");
-        ensure!(
-            upgraded == "https://example.com/img.jpg?rule=$_59.AUTO",
-            "image URL must use the high resolution rule."
+        assert_eq!(
+            upgraded, "https://example.com/img.jpg?rule=$_59.AUTO",
+            "image URL must use the high resolution rule.",
         );
-        Ok(())
     }
 
     #[test]
-    fn finds_article_identifier() -> Result<()> {
-        let ads = parse_document("<article data-adid=\"42\"></article>")
-            .map_err(|error| anyhow!("{error}"))?;
-        ensure!(ads.is_empty(), "article without link must be skipped.");
-        let parsed = Selector::parse("article[data-adid]").map_err(|error| anyhow!("{error:?}"))?;
-        ensure!(
-            format!("{parsed:?}").contains("article"),
-            "selector must parse article."
+    fn rejects_invalid_selector_with_context() {
+        let error = parse_selector("<failing selector>");
+        assert!(error.is_err(), "invalid selector must fail.");
+        let Err(error) = error else { return };
+        let rendered = format!("{error}");
+        assert!(
+            rendered.contains("<failing selector>"),
+            "selector error must contain the pattern.",
         );
-        Ok(())
+        assert!(
+            error.source().is_some(),
+            "selector error must keep its cause."
+        );
+    }
+
+    #[test]
+    fn finds_article_identifier() {
+        let ads = parse_document("<article data-adid=\"42\"></article>");
+        assert!(ads.is_ok(), "parsing must succeed.");
+        let Ok(ads) = ads else { return };
+        assert!(ads.is_empty(), "article without link must be skipped.");
+        let parsed = Selector::parse("article[data-adid]");
+        assert!(parsed.is_ok(), "selector must parse.");
+        let Ok(parsed) = parsed else { return };
+        assert!(
+            format!("{parsed:?}").contains("article"),
+            "selector must parse article.",
+        );
     }
 }

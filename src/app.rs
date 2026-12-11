@@ -4,14 +4,14 @@
 
 use std::{
     collections::{HashSet, VecDeque},
+    error::Error,
+    fmt::{Display, Formatter, Result as FmtResult},
     time::Duration,
 };
 
 use {
     reqwest::{Client, Error as ReqwestError},
-    thiserror::Error,
     tokio::time::sleep,
-    tracing::{info, warn},
 };
 
 use crate::{
@@ -36,23 +36,89 @@ const NOTIFY_DELAY_SECS: u64 = 2;
 const DELIVERY_ATTEMPTS: [u32; 3] = [0_u32, 1_u32, 2_u32];
 
 /// Error type for application orchestration.
-#[derive(Debug, Error)]
+#[derive(Debug)]
 pub enum AppError {
     /// Configuration loading failed.
-    #[error("Configuration loading failed: {0}")]
-    Config(#[from] ConfigError),
+    Config(ConfigError),
     /// Scraping failed.
-    #[error("Scraping failed: {0}")]
-    Scrape(#[from] ScrapeError),
+    Scrape(ScrapeError),
     /// Telegram delivery failed.
-    #[error("Telegram delivery failed: {0}")]
-    Telegram(#[from] TelegramError),
+    Telegram(TelegramError),
     /// Persistence failed.
-    #[error("Persistence failed: {0}")]
-    Seen(#[from] SeenError),
+    Seen(SeenError),
     /// HTTP client building failed.
-    #[error("HTTP client building failed: {0}")]
-    Http(#[from] ReqwestError),
+    Http(ReqwestError),
+}
+
+impl Display for AppError {
+    /// Formats the error for reporting.
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match self {
+            Self::Config(error) => write!(f, "Configuration loading failed: {error}"),
+            Self::Scrape(error) => write!(f, "Scraping failed: {error}"),
+            Self::Telegram(error) => write!(f, "Telegram delivery failed: {error}"),
+            Self::Seen(error) => write!(f, "Persistence failed: {error}"),
+            Self::Http(error) => write!(f, "HTTP client building failed: {error}"),
+        }
+    }
+}
+
+impl Error for AppError {
+    /// Returns the underlying orchestration cause.
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Config(error) => Some(error),
+            Self::Scrape(error) => Some(error),
+            Self::Telegram(error) => Some(error),
+            Self::Seen(error) => Some(error),
+            Self::Http(error) => Some(error),
+        }
+    }
+
+    /// Deprecated description hook; kept for the denied missing-method lint.
+    fn description(&self) -> &'static str {
+        "app error"
+    }
+
+    /// Deprecated cause hook; forwards to `source`.
+    fn cause(&self) -> Option<&dyn Error> {
+        self.source()
+    }
+}
+
+impl From<ConfigError> for AppError {
+    /// Wraps a configuration failure.
+    fn from(error: ConfigError) -> Self {
+        Self::Config(error)
+    }
+}
+
+impl From<ScrapeError> for AppError {
+    /// Wraps a scraping failure.
+    fn from(error: ScrapeError) -> Self {
+        Self::Scrape(error)
+    }
+}
+
+impl From<TelegramError> for AppError {
+    /// Wraps a Telegram failure.
+    fn from(error: TelegramError) -> Self {
+        Self::Telegram(error)
+    }
+}
+
+impl From<SeenError> for AppError {
+    /// Wraps a persistence failure.
+    fn from(error: SeenError) -> Self {
+        Self::Seen(error)
+    }
+}
+
+impl From<ReqwestError> for AppError {
+    /// Wraps an HTTP client failure.
+    fn from(error: ReqwestError) -> Self {
+        Self::Http(error)
+    }
 }
 
 /// Runs one full scan and notification cycle.
@@ -72,7 +138,7 @@ pub async fn run(config: &Config) -> Result<(), AppError> {
     let client = build_client()?;
     let mut seen_queue = load(&config.seen_file);
     let is_first_run = seen_queue.is_empty();
-    info!(count = seen_queue.len(), "Loaded seen advertisements.");
+    println!("Loaded seen advertisements: {}", seen_queue.len());
     let seen_set: HashSet<String> = seen_queue.iter().cloned().collect();
     let all_ads = crawl_all(&client, config, &seen_set).await?;
     let (processed, sent) = notify_new(
@@ -86,10 +152,10 @@ pub async fn run(config: &Config) -> Result<(), AppError> {
     .await;
     if processed > 0 {
         prune(&mut seen_queue, config.max_seen);
-        info!(retained = seen_queue.len(), "Pruned seen advertisements.");
+        println!("Pruned seen advertisements: {}", seen_queue.len());
         save(&config.seen_file, &seen_queue)?;
     }
-    info!(processed, sent, "Scan completed.");
+    println!("Scan completed: processed={processed} sent={sent}");
     Ok(())
 }
 
@@ -131,13 +197,13 @@ async fn crawl_all(
         let url = config.page_url(page);
         let current = scrape_page(client, &url).await?;
         if current.is_empty() {
-            info!(page, "No advertisements found, stopping crawl.");
+            println!("No advertisements found, stopping crawl at page {page}");
             break;
         }
         let found_seen = current.iter().any(|ad| seen.contains(&ad.id));
         collected.extend(current);
         if found_seen {
-            info!(page, "Seen advertisement found, stopping crawl.");
+            println!("Seen advertisement found, stopping crawl at page {page}");
             break;
         }
         sleep(Duration::from_secs(CRAWL_DELAY_SECS)).await;
@@ -198,13 +264,13 @@ async fn notify_new(
 ///
 /// * `bool` - True when delivery succeeded.
 async fn handle_one(client: &Client, config: &Config, ad: &Ad) -> bool {
-    info!(id = %ad.id, title = %ad.title, "New advertisement found.");
+    println!("New advertisement found: {} {}", ad.id, ad.title);
     let caption = caption_for(ad);
     if let Some(image_url) = ad.image_url.as_ref() {
         if deliver_photo(client, config, image_url, &caption).await {
             return true;
         }
-        warn!(id = %ad.id, "Photo delivery failed, trying text fallback.");
+        println!("Photo delivery failed for {}: trying text fallback", ad.id);
     }
     deliver_text(client, config, &caption).await
 }
@@ -239,20 +305,7 @@ fn caption_for(ad: &Ad) -> String {
 ///
 /// * `bool` - True when delivery succeeded.
 async fn deliver_photo(client: &Client, config: &Config, image_url: &str, caption: &str) -> bool {
-    for _ in DELIVERY_ATTEMPTS {
-        match send_photo(client, config, image_url, caption).await {
-            Ok(None) => return true,
-            Ok(Some(retry_after)) => {
-                warn!(retry_after, "Photo rate limited, waiting.");
-                sleep(Duration::from_secs(retry_after)).await;
-            }
-            Err(error) => {
-                warn!(error = %error, "Photo delivery failed.");
-                return false;
-            }
-        }
-    }
-    false
+    deliver_with_retry("Photo", || send_photo(client, config, image_url, caption)).await
 }
 
 /// Delivers one text message with rate limit retries.
@@ -267,15 +320,37 @@ async fn deliver_photo(client: &Client, config: &Config, image_url: &str, captio
 ///
 /// * `bool` - True when delivery succeeded.
 async fn deliver_text(client: &Client, config: &Config, message: &str) -> bool {
+    deliver_with_retry("Text", || send_text(client, config, message)).await
+}
+
+/// Delivers one message with rate limit retries.
+///
+/// # Arguments
+///
+/// * `kind` - Human readable message kind for log lines.
+/// * `send` - Delivery operation returning an optional retry delay.
+///
+/// # Returns
+///
+/// * `bool` - True when delivery succeeded.
+///
+/// # Errors
+///
+/// * `TelegramError` - Inner delivery failures collapse into a `false` return.
+async fn deliver_with_retry<F, Fut>(kind: &str, mut send: F) -> bool
+where
+    F: FnMut() -> Fut + Send,
+    Fut: Future<Output = Result<Option<u64>, TelegramError>> + Send,
+{
     for _ in DELIVERY_ATTEMPTS {
-        match send_text(client, config, message).await {
+        match send().await {
             Ok(None) => return true,
             Ok(Some(retry_after)) => {
-                warn!(retry_after, "Text rate limited, waiting.");
+                println!("{kind} rate limited, waiting {retry_after}s");
                 sleep(Duration::from_secs(retry_after)).await;
             }
             Err(error) => {
-                warn!(error = %error, "Text delivery failed.");
+                println!("{kind} delivery failed: {error}");
                 return false;
             }
         }
@@ -285,12 +360,10 @@ async fn deliver_text(client: &Client, config: &Config, message: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::{Result, ensure};
-
     use crate::{ad::Ad, app::caption_for};
 
     #[test]
-    fn builds_caption() -> Result<()> {
+    fn builds_caption() {
         let ad = Ad {
             id: String::from("7"),
             title: String::from("Tisch"),
@@ -298,11 +371,10 @@ mod tests {
             image_url: None,
         };
         let caption = caption_for(&ad);
-        ensure!(caption.contains("Tisch"), "caption must contain the title.");
-        ensure!(
+        assert!(caption.contains("Tisch"), "caption must contain the title.");
+        assert!(
             caption.contains("https://www.kleinanzeigen.de/s-anzeige/7"),
-            "caption must contain the link."
+            "caption must contain the link.",
         );
-        Ok(())
     }
 }

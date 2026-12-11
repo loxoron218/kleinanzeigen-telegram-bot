@@ -2,9 +2,11 @@
 //!
 //! Configuration centralises all tunable values so call sites stay free of hard coded secrets.
 
-use std::env::var;
-
-use thiserror::Error;
+use std::{
+    env::var,
+    error::Error,
+    fmt::{Display, Formatter, Result as FmtResult},
+};
 
 /// Default Kleinanzeigen search base URL.
 const DEFAULT_BASE_URL: &str = "https://www.kleinanzeigen.de/s-zu-verschenken-tauschen";
@@ -96,13 +98,11 @@ impl Config {
 }
 
 /// Error type for configuration loading.
-#[derive(Debug, Clone, Copy, Error)]
+#[derive(Debug, Clone, Copy)]
 pub enum ConfigError {
     /// Missing bot token environment value.
-    #[error("Missing TELEGRAM_BOT_TOKEN.")]
     MissingToken,
     /// Missing chat identifier environment value.
-    #[error("Missing TELEGRAM_CHAT_ID.")]
     MissingChat,
 }
 
@@ -126,10 +126,35 @@ impl ConfigError {
     }
 }
 
+impl Display for ConfigError {
+    /// Formats the error for reporting.
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match self {
+            Self::MissingToken => write!(f, "Missing TELEGRAM_BOT_TOKEN."),
+            Self::MissingChat => write!(f, "Missing TELEGRAM_CHAT_ID."),
+        }
+    }
+}
+
+impl Error for ConfigError {
+    /// Returns no cause; variants carry no source.
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        None
+    }
+
+    /// Deprecated description hook; kept for the denied missing-method lint.
+    fn description(&self) -> &'static str {
+        "config error"
+    }
+
+    /// Deprecated cause hook; forwards to `source`.
+    fn cause(&self) -> Option<&dyn Error> {
+        self.source()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use anyhow::{Result, ensure};
-
     use crate::config::Config;
 
     fn test_config() -> Config {
@@ -146,23 +171,21 @@ mod tests {
     }
 
     #[test]
-    fn first_page_has_no_segment() -> Result<()> {
+    fn first_page_has_no_segment() {
         let config = test_config();
-        ensure!(
-            config.page_url(1)
-                == "https://www.kleinanzeigen.de/s-zu-verschenken-tauschen/04105/c272l4257r10",
-            "first page URL must omit the page segment."
+        assert_eq!(
+            config.page_url(1),
+            "https://www.kleinanzeigen.de/s-zu-verschenken-tauschen/04105/c272l4257r10",
+            "first page URL must omit the page segment.",
         );
-        Ok(())
     }
 
     #[test]
-    fn later_page_includes_segment() -> Result<()> {
+    fn later_page_includes_segment() {
         let config = test_config();
-        ensure!(
+        assert!(
             config.page_url(2).contains("/seite:2"),
-            "later page URL must include the page segment."
+            "later page URL must include the page segment.",
         );
-        Ok(())
     }
 }

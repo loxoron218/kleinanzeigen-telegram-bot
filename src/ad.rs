@@ -21,24 +21,24 @@ pub struct Ad {
 
 #[cfg(test)]
 mod tests {
-    use {
-        anyhow::{Result, ensure},
-        serde_json::{from_str, to_string},
-    };
+    use serde_json::{from_str, to_string};
 
     use crate::ad::Ad;
 
     #[test]
-    fn round_trip() -> Result<()> {
+    fn round_trip() {
         let ad = Ad {
             id: String::from("1"),
             title: String::from("Stuhl"),
             link: String::from("https://www.kleinanzeigen.de/s-anzeige/1"),
             image_url: None,
         };
-        let encoded = to_string(&ad)?;
-        let decoded: Ad = from_str(&encoded)?;
-        ensure!(decoded == ad, "JSON round trip must preserve the ad.");
-        Ok(())
+        let encoded = to_string(&ad);
+        assert!(encoded.is_ok(), "encoding must succeed.");
+        let Ok(encoded) = encoded else { return };
+        let decoded = from_str::<Ad>(&encoded);
+        assert!(decoded.is_ok(), "decoding must succeed.");
+        let Ok(decoded) = decoded else { return };
+        assert_eq!(decoded, ad, "JSON round trip must preserve the ad.");
     }
 }

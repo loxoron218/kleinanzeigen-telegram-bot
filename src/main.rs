@@ -1,6 +1,6 @@
 //! Kleinanzeigen Telegram bot binary entry point.
 //!
-//! The binary initialises structured logging and delegates scanning to the application layer.
+//! The binary delegates scanning to the application layer.
 
 pub mod ad;
 pub mod app;
@@ -9,53 +9,119 @@ pub mod kleinanzeigen;
 pub mod seen;
 pub mod telegram;
 
-use std::io::stderr;
-
-use {
-    anyhow::{Context, Result},
-    tokio::main,
-    tracing::info,
-    tracing_appender::rolling::daily,
-    tracing_subscriber::{
-        EnvFilter, fmt::layer, prelude::__tracing_subscriber_SubscriberExt, registry,
-        util::SubscriberInitExt,
-    },
+use std::{
+    error::Error,
+    fmt::{Display, Formatter, Result as FmtResult},
+    process::ExitCode,
 };
 
-use crate::{app::run, config::Config};
+use tokio::main;
 
-/// Runs the bot scan once with tracing initialised.
-///
-/// # Returns
-///
-/// * `Result<()>` - Success or a descriptive error.
-#[main]
-async fn main() -> Result<()> {
-    init_tracing().context("Failed to initialise tracing.")?;
-    let config = Config::from_env().context("Failed to load configuration.")?;
-    run(&config).await.context("Bot run failed.")?;
-    info!(status = "completed", "Bot run completed.");
-    Ok(())
+use crate::{
+    app::{AppError, run},
+    config::{Config, ConfigError},
+};
+
+/// Top-level error adding loading and run context.
+#[derive(Debug)]
+enum MainError {
+    /// Configuration loading failed.
+    Config(ConfigError),
+    /// Bot run failed.
+    Run(AppError),
 }
 
-/// Initialises tracing with file and stderr layers.
+impl Display for MainError {
+    /// Formats the error for reporting.
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match self {
+            Self::Config(error) => write!(f, "Failed to load configuration: {error}"),
+            Self::Run(error) => write!(f, "Bot run failed: {error}"),
+        }
+    }
+}
+
+impl Error for MainError {
+    /// Returns the configuration or run cause.
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Config(error) => Some(error),
+            Self::Run(error) => Some(error),
+        }
+    }
+
+    /// Deprecated description hook; kept for the denied missing-method lint.
+    fn description(&self) -> &'static str {
+        "main error"
+    }
+
+    /// Deprecated cause hook; forwards to `source`.
+    fn cause(&self) -> Option<&dyn Error> {
+        self.source()
+    }
+}
+
+impl From<ConfigError> for MainError {
+    /// Wraps a configuration failure.
+    fn from(error: ConfigError) -> Self {
+        Self::Config(error)
+    }
+}
+
+impl From<AppError> for MainError {
+    /// Wraps an application failure.
+    fn from(error: AppError) -> Self {
+        Self::Run(error)
+    }
+}
+
+/// Loads configuration and runs one scan.
 ///
 /// # Returns
 ///
-/// * `Result<()>` - Success or a descriptive filter error.
+/// * `Result<(), MainError>` - Success or a contextual failure.
 ///
 /// # Errors
 ///
-/// * `anyhow::Error` - Tracing init failed.
-fn init_tracing() -> Result<()> {
-    let file_appender = daily("logs", "bot.log");
-    let file_layer = layer().json().with_writer(file_appender);
-    let stderr_layer = layer().with_writer(stderr);
-    registry()
-        .with(EnvFilter::from_default_env())
-        .with(file_layer)
-        .with(stderr_layer)
-        .try_init()
-        .context("Tracing init failed.")?;
+/// * `MainError` - Configuration loading or the bot run failed.
+async fn run_once() -> Result<(), MainError> {
+    let config = Config::from_env()?;
+    run(&config).await?;
     Ok(())
+}
+
+/// Reports the display and source chain on stderr.
+///
+/// # Arguments
+///
+/// * `error` - Top-level failure to report.
+fn report_error(error: &(dyn Error + Send + Sync + 'static)) {
+    eprintln!("ERROR: {error}");
+    let mut source = error.source();
+    while let Some(cause) = source {
+        eprintln!("ERROR: caused by: {cause}");
+        source = cause.source();
+    }
+}
+
+/// Runs the bot scan once, reporting failures as an exit code.
+///
+/// Returns `SUCCESS` when the scan succeeds and `FAILURE` when the scan
+/// fails after reporting the error chain on stderr.
+///
+/// # Returns
+///
+/// * `ExitCode` - Success or failure for the timer.
+#[main]
+async fn main() -> ExitCode {
+    match run_once().await {
+        Ok(()) => {
+            println!("Bot run completed.");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            report_error(&error);
+            ExitCode::FAILURE
+        }
+    }
 }

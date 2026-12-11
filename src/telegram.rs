@@ -2,11 +2,15 @@
 //!
 //! Photo and text sending share one response interpreter so clones cannot drift apart.
 
+use std::{
+    error::Error,
+    fmt::{Display, Formatter, Result as FmtResult},
+};
+
 use {
-    reqwest::{Client, Response},
+    reqwest::{Client, Error as ReqwestError, Response, StatusCode},
     serde::Deserialize,
     serde_json::from_slice,
-    thiserror::Error,
 };
 
 use crate::config::Config;
@@ -34,16 +38,19 @@ struct TelegramApiParameters {
 }
 
 /// Error type for Telegram operations.
-#[derive(Debug, Error)]
+#[derive(Debug)]
 pub enum TelegramError {
     /// HTTP transport failed.
-    #[error("HTTP transport failed: {0}")]
-    Transport(String),
+    Transport {
+        /// Operation under way when the transport failed.
+        operation: &'static str,
+        /// Underlying transport failure.
+        source: ReqwestError,
+    },
     /// Telegram API returned an error.
-    #[error("Telegram API error {status}: {body}")]
     Api {
-        /// HTTP status code text.
-        status: String,
+        /// HTTP status code.
+        status: StatusCode,
         /// Response body text.
         body: String,
     },
@@ -54,27 +61,60 @@ impl TelegramError {
     ///
     /// # Arguments
     ///
-    /// * `message` - Underlying error message.
+    /// * `operation` - Operation under way when the transport failed.
+    /// * `source` - Underlying transport failure.
     ///
     /// # Returns
     ///
     /// * `Self` - Transport error.
-    const fn transport(message: String) -> Self {
-        Self::Transport(message)
+    const fn transport(operation: &'static str, source: ReqwestError) -> Self {
+        Self::Transport { operation, source }
     }
 
     /// API constructor avoiding variant paths at call sites.
     ///
     /// # Arguments
     ///
-    /// * `status` - HTTP status code text.
+    /// * `status` - HTTP status code.
     /// * `body` - Response body text.
     ///
     /// # Returns
     ///
     /// * `Self` - API error.
-    const fn api(status: String, body: String) -> Self {
+    const fn api(status: StatusCode, body: String) -> Self {
         Self::Api { status, body }
+    }
+}
+
+impl Display for TelegramError {
+    /// Formats the error for reporting.
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match self {
+            Self::Transport { operation, source } => {
+                write!(f, "HTTP transport failed during {operation}: {source}")
+            }
+            Self::Api { status, body } => write!(f, "Telegram API error {status}: {body}"),
+        }
+    }
+}
+
+impl Error for TelegramError {
+    /// Returns the transport cause when present.
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Transport { source, .. } => Some(source),
+            Self::Api { .. } => None,
+        }
+    }
+
+    /// Deprecated description hook; kept for the denied missing-method lint.
+    fn description(&self) -> &'static str {
+        "telegram error"
+    }
+
+    /// Deprecated cause hook; forwards to `source`.
+    fn cause(&self) -> Option<&dyn Error> {
+        self.source()
     }
 }
 
@@ -167,7 +207,7 @@ async fn post_form(
         .form(params)
         .send()
         .await
-        .map_err(|error| TelegramError::transport(error.to_string()))
+        .map_err(|source| TelegramError::transport("post form", source))
 }
 
 /// Interprets one Telegram response including rate limits.
@@ -189,11 +229,10 @@ async fn interpret_response(response: Response) -> Result<Option<u64>, TelegramE
     if status.is_success() {
         return Ok(None);
     }
-    let status_text = status.to_string();
     let bytes = response
         .bytes()
         .await
-        .map_err(|error| TelegramError::transport(error.to_string()))?;
+        .map_err(|source| TelegramError::transport("read error body", source))?;
     if let Some(retry_after) = retry_after_from_bytes(bytes.as_ref()) {
         return Ok(Some(retry_after));
     }
@@ -201,7 +240,7 @@ async fn interpret_response(response: Response) -> Result<Option<u64>, TelegramE
         return Ok(Some(DEFAULT_RETRY_AFTER_SECS));
     }
     Err(TelegramError::api(
-        status_text,
+        status,
         String::from_utf8_lossy(bytes.as_ref()).into_owned(),
     ))
 }
@@ -254,31 +293,29 @@ fn retry_after_from_bytes(bytes: &[u8]) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::{Result, ensure};
-
     use crate::telegram::{is_rate_limited, retry_after_from_bytes};
 
     #[test]
-    fn parses_retry_hint() -> Result<()> {
+    fn parses_retry_hint() {
         let body = br#"{"error_code":429,"parameters":{"retry_after":12}}"#;
-        ensure!(
-            retry_after_from_bytes(body) == Some(12),
-            "rate limit body must expose twelve seconds."
+        assert_eq!(
+            retry_after_from_bytes(body),
+            Some(12),
+            "rate limit body must expose twelve seconds.",
         );
-        Ok(())
     }
 
     #[test]
-    fn ignores_other_errors() -> Result<()> {
+    fn ignores_other_errors() {
         let body = br#"{"error_code":400}"#;
-        ensure!(
-            retry_after_from_bytes(body).is_none(),
-            "other errors must not expose a retry hint."
+        assert_eq!(
+            retry_after_from_bytes(body),
+            None,
+            "other errors must not expose a retry hint.",
         );
-        ensure!(
+        assert!(
             !is_rate_limited(body),
             "other errors must not flag rate limiting."
         );
-        Ok(())
     }
 }
