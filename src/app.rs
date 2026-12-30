@@ -270,7 +270,8 @@ async fn handle_one(client: &Client, config: &Config, ad: &Ad) -> bool {
         if deliver_photo(client, config, image_url, &caption).await {
             return true;
         }
-        println!("Photo delivery failed for {}: trying text fallback", ad.id);
+        let id = &ad.id;
+        eprintln!("WARN: Photo delivery unavailable for {id}; trying text fallback");
     }
     deliver_text(client, config, &caption).await
 }
@@ -350,7 +351,7 @@ where
                 sleep(Duration::from_secs(retry_after)).await;
             }
             Err(error) => {
-                println!("{kind} delivery failed: {error}");
+                eprintln!("ERROR: {kind} delivery failed: {error}");
                 return false;
             }
         }

@@ -80,12 +80,12 @@ pub fn load(path: &str) -> VecDeque<String> {
         Ok(content) => match from_str(&content) {
             Ok(queue) => queue,
             Err(error) => {
-                println!("Failed to parse seen ads file {path}: {error}");
+                eprintln!("ERROR: Failed to parse seen ads file {path}: {error}");
                 VecDeque::new()
             }
         },
         Err(error) => {
-            println!("Failed to read seen ads file {path}: {error}");
+            eprintln!("ERROR: Failed to read seen ads file {path}: {error}");
             VecDeque::new()
         }
     }
